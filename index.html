@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Adama Bites</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<script src="https://cdn.tailwindcss.com/3.4.17"></script>
+<script>
+tailwind.config = { theme: { extend: { colors: {
+  bg: 'var(--tg-theme-bg-color, var(--bg))',
+  card: 'var(--tg-theme-secondary-bg-color, var(--card))',
+  ink: 'var(--tg-theme-text-color, var(--ink))',
+  hint: 'var(--tg-theme-hint-color, var(--hint))',
+  btn: 'var(--tg-theme-button-color, var(--btn))',
+  btnink: 'var(--tg-theme-button-text-color, #fff)'
+}}}};
+</script>
+<style>
+  /* Fallbacks for a normal browser; Telegram's variables take priority */
+  :root { color-scheme: light dark; --bg:#fff; --card:#f1f2f4; --ink:#17191c; --hint:#6b7280; --btn:#b4321f; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#17191c; --card:#23262b; --ink:#f3f4f6; --hint:#9ca3af; --btn:#d9472f; } }
+  /* Stripe inspired by woven tibeb borders */
+  .tibeb { height:6px; background:repeating-linear-gradient(90deg,#1f7a4d 0 12px,#e9b21c 12px 24px,#b4321f 24px 36px,transparent 36px 42px); }
+</style>
+</head>
+<body class="bg-bg text-ink antialiased">
+<div class="tibeb"></div>
+<main class="max-w-md mx-auto px-4 pb-28">
+  <header class="py-4">
+    <h1 class="text-3xl font-black tracking-tight">Adama Bites</h1>
+    <p class="text-hint text-sm">Burgers and buna, delivered in Adama</p>
+  </header>
+
+  <nav id="filters" class="flex gap-2 overflow-x-auto pb-3"></nav>
+  <ul id="menu"></ul>
+
+  <section class="mt-8 space-y-4">
+    <h2 class="text-xl font-bold">Checkout</h2>
+    <div id="summary" class="rounded-xl bg-card p-3 text-sm"></div>
+
+    <label class="block text-sm font-medium">Phone number
+      <input id="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="09XXXXXXXX"
+        class="mt-1 w-full rounded-xl bg-card p-3 text-base outline-none focus:ring-2 focus:ring-btn">
+    </label>
+
+    <label class="block text-sm font-medium">Delivery neighborhood
+      <input id="area" list="areas" placeholder="e.g. Bole, Franko, Kebele 04" maxlength="80"
+        class="mt-1 w-full rounded-xl bg-card p-3 text-base outline-none focus:ring-2 focus:ring-btn">
+      <datalist id="areas"><option>Bole</option><option>Franko</option><option>Kebele 04</option></datalist>
+    </label>
+
+    <fieldset class="space-y-2">
+      <legend class="text-sm font-medium mb-1">Payment method</legend>
+      <label class="flex gap-3 items-center rounded-xl bg-card p-3">
+        <input type="radio" name="pay" value="chapa" checked> Chapa (telebirr/CBE)
+      </label>
+      <label class="flex gap-3 items-center rounded-xl bg-card p-3">
+        <input type="radio" name="pay" value="cod_manual"> Pay on Delivery / Manual Receipt
+      </label>
+    </fieldset>
+
+    <p id="error" role="alert" class="text-sm font-semibold text-red-500"></p>
+    <button id="fallback" class="hidden w-full rounded-xl bg-btn text-btnink p-3 font-bold disabled:opacity-50"></button>
+  </section>
+</main>
+
+<script>
+const tg = window.Telegram?.WebApp;
+const inTelegram = !!tg && tg.platform !== 'unknown';
+tg?.ready();
+tg?.expand();
+
+// Your Render URL, without a trailing slash
+const API_URL = 'https://YOUR-SERVICE.onrender.com';
+const session = new URLSearchParams(location.search).get('s');
+let busy = false;
+fetch(API_URL + '/health').catch(() => {}); // wake a sleeping server early
+
+const ITEMS = [
+  { id:'berbere-burger', name:'Berbere Beef Burger', note:'Spiced beef, onion, awaze mayo', cat:'Burgers', price:320, icon:'🍔' },
+  { id:'ayib-burger',    name:'Chicken Ayib Burger', note:'Grilled chicken, ayib, greens',  cat:'Burgers', price:350, icon:'🍗' },
+  { id:'sambusa',        name:'Lentil Sambusa (3)',  note:'Crisp pastry, green chili',      cat:'Snacks',  price:90,  icon:'🥟' },
+  { id:'firfir',         name:'Chechebsa',           note:'Torn flatbread, niter kibbeh, honey', cat:'Snacks', price:180, icon:'🍯' },
+  { id:'buna',           name:'Jebena Buna',         note:'Traditional pot-brewed coffee',  cat:'Drinks',  price:40,  icon:'☕' },
+  { id:'spris',          name:'Spris Juice',         note:'Layered avocado, mango, papaya', cat:'Drinks',  price:130, icon:'🥤' }
+];
+
+const $ = id => document.getElementById(id);
+const cart = {};
+let category = 'All';
+
+const lines = () => ITEMS.filter(i => cart[i.id]).map(i => ({ id:i.id, name:i.name, qty:cart[i.id], price:i.price }));
+const total = () => lines().reduce((s, l) => s + l.qty * l.price, 0);
+
+function render() {
+  $('filters').innerHTML = ['All', ...new Set(ITEMS.map(i => i.cat))].map(c =>
+    `<button data-cat="${c}" aria-pressed="${c === category}" class="rounded-full px-4 py-2 text-sm font-semibold ${c === category ? 'bg-btn text-btnink' : 'bg-card'}">${c}</button>`).join('');
+
+  $('menu').innerHTML = ITEMS.filter(i => category === 'All' || i.cat === category).map(i => {
+    const q = cart[i.id] || 0;
+    const controls = q
+      ? `<button data-id="${i.id}" data-step="-1" aria-label="Remove one ${i.name}" class="w-9 h-9 rounded-full bg-card text-xl">−</button>
+         <span class="w-5 text-center font-bold">${q}</span>
+         <button data-id="${i.id}" data-step="1" aria-label="Add one ${i.name}" class="w-9 h-9 rounded-full bg-btn text-btnink text-xl">+</button>`
+      : `<button data-id="${i.id}" data-step="1" aria-label="Add ${i.name}" class="rounded-full bg-btn text-btnink px-4 py-2 text-sm font-bold">Add</button>`;
+    return `<li class="flex items-center gap-3 py-3 border-b border-card">
+      <div class="w-14 h-14 shrink-0 rounded-2xl bg-card grid place-items-center text-3xl" aria-hidden="true">${i.icon}</div>
+      <div class="flex-1 min-w-0">
+        <h3 class="font-bold leading-tight">${i.name}</h3>
+        <p class="text-xs text-hint">${i.note}</p>
+        <p class="text-sm font-semibold mt-1">${i.price} ETB</p>
+      </div>
+      <div class="flex items-center gap-2">${controls}</div>
+    </li>`;
+  }).join('');
+
+  $('summary').innerHTML = lines().length
+    ? lines().map(l => `<div class="flex justify-between py-1"><span>${l.qty} × ${l.name}</span><span>${l.qty * l.price} ETB</span></div>`).join('')
+      + `<div class="flex justify-between pt-2 font-bold text-base"><span>Total</span><span>${total()} ETB</span></div>`
+    : '<p class="text-hint">Your cart is empty. Add something from the menu.</p>';
+
+  updateButton();
+}
+
+function updateButton() {
+  const sum = total();
+  const text = `Place order: ${sum} ETB`;
+  if (inTelegram) {
+    if (sum) tg.MainButton.setText(text).enable().show();
+    else tg.MainButton.hide();
+  } else {
+    $('fallback').classList.remove('hidden');
+    $('fallback').textContent = text;
+    $('fallback').disabled = !sum;
+  }
+}
+
+function fail(message, field) {
+  $('error').textContent = message;
+  field?.focus();
+  field?.scrollIntoView({ block:'center', behavior:'smooth' });
+  tg?.HapticFeedback?.notificationOccurred('error');
+}
+
+async function payWithChapa(order) {
+  if (!session) return fail('Send /start to the bot, then open the menu from the Order Now button.');
+  busy = true;
+  tg.MainButton.showProgress();
+  $('error').textContent = 'Opening Chapa… the first request can take about a minute.';
+  try {
+    const res = await fetch(API_URL + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ session, order }),
+      signal: AbortSignal.timeout(90000)
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail);
+    tg.MainButton.hide();
+    window.location.href = data.checkout_url;
+  } catch (e) {
+    const known = e.name === 'Error' && e.message;
+    fail(known || 'Could not reach the shop. Check your connection and try again.');
+  } finally {
+    busy = false;
+    tg.MainButton.hideProgress();
+  }
+}
+
+function submitOrder() {
+  if (busy) return;
+  $('error').textContent = '';
+  if (!total()) return fail('Add at least one item.');
+
+  // Accepts 09..., 07..., 2519..., +2517...
+  const match = $('phone').value.replace(/[\s-]/g, '').match(/^(?:\+?251|0)?([79]\d{8})$/);
+  if (!match) return fail('Enter a valid Ethiopian phone number, like 0912345678.', $('phone'));
+
+  const area = $('area').value.trim();
+  if (!area) return fail('Enter your delivery neighborhood.', $('area'));
+
+  const orderData = {
+    shop: 'Adama Bites',
+    items: lines().map(({ id, qty }) => ({ id, qty })),
+    total_etb: total(),
+    phone: '+251' + match[1],
+    neighborhood: area,
+    payment: document.querySelector('input[name="pay"]:checked').value
+  };
+
+  if (!inTelegram) {
+    console.log(orderData);
+    $('error').textContent = 'Preview mode: order logged to the console. Open in Telegram to send it.';
+    return;
+  }
+  if (orderData.payment === 'chapa') return payWithChapa(orderData);
+  try {
+    tg.sendData(JSON.stringify(orderData)); // closes the Mini App on success
+  } catch (e) {
+    fail('Could not send the order. Open the shop from the bot’s keyboard button and try again.');
+  }
+}
+
+document.addEventListener('click', e => {
+  const el = e.target.closest('button');
+  if (!el) return;
+  if (el.dataset.cat) category = el.dataset.cat;
+  else if (el.dataset.id) {
+    cart[el.dataset.id] = Math.max(0, Math.min(20, (cart[el.dataset.id] || 0) + Number(el.dataset.step)));
+    tg?.HapticFeedback?.selectionChanged();
+  } else return;
+  render();
+});
+
+$('fallback').addEventListener('click', submitOrder);
+if (inTelegram) tg.MainButton.onClick(submitOrder);
+render();
+</script>
+</body>
+</html>
